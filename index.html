@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Генератор PNG из Excel (3:4)</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --W:900px; --H:1200px; --bg:#F7F2FF; --paper:#FCFAFF;
+  --ink:#22163A; --muted:#a1a1a1; --violet:#222222; --violet2:#222222;
+  --border:#ccc8d4; --radius:24px; --lead:22px; --max-cols:6;
+}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.6 Inter,system-ui,Segoe UI,Roboto,Arial}
+.page{max-width:940px;margin:16px auto;padding:0 12px}
+.controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.controls input,.controls select,.controls button{background:#fff;border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.controls button{cursor:pointer}
+.logbar{background:#fff;border:1px solid var(--border);border-radius:10px;padding:10px;margin:10px 0 16px}
+.logbar__head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.log{margin:0;height:160px;overflow:auto;background:#fbf9ff;border:1px solid var(--border);border-radius:8px;padding:10px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:#4a3f6f;white-space:pre-wrap}
+
+.board{
+  width:var(--W); height:var(--H); margin:0 auto;
+  background:var(--paper); border:1px solid var(--border); border-radius:var(--radius);
+  padding:28px; display:flex; flex-direction:column; gap:18px;
+  box-shadow:0 6px 22px rgba(100,70,180,.10);
+}
+.figure{flex:0 0 520px;display:flex;align-items:center;justify-content:center;background:#fff;border-radius:18px;border:1px dashed #E9E1FF}
+.figure img{max-width:86%;max-height:86%;object-fit:contain}
+.figure--noicon{color:#222222;font-weight:700}
+
+.card{background:#fff;border:1px solid var(--border);border-radius:18px;padding:14px}
+.table{width:100%;border-collapse:separate;border-spacing:0;border:1px solid var(--border);border-radius:14px;overflow:hidden}
+.table thead th{background:#eeeeee;color:#222222;text-align:center;padding:12px 12px;font-weight:800;border-bottom:1px solid var(--border);font-size:18px}
+.table thead th.lead{ text-align:left;padding-left:var(--lead);color:#fff;background:linear-gradient(90deg,var(--violet),var(--violet2));white-space:nowrap;border-right:1px solid rgba(255,255,255,.25)}
+.table tbody th{ text-align:left; vertical-align:middle; padding:14px 10px 14px var(--lead); border-top:1px solid var(--border); background:#fff; font-size:18px; color:#222222; font-weight:800 }
+.table tbody td{ text-align:center;padding:14px 10px;border-top:1px solid var(--border);background:#fff;font-size:18px}
+.table tbody tr:nth-child(even) td,.table tbody tr:nth-child(even) th{background:#FAF7FF}
+.subhead th{background:#EFE7FF;color:#222222;font-weight:800;text-align:center;padding:10px 12px;border-top:1px solid var(--border)}
+.subhead th.lead{ text-align:left;background:#fff;border-top:1px dashed #e5dbff }
+
+.param{ display:inline-flex; align-items:center; gap:10px; white-space:nowrap }
+.badge{flex:0 0 auto;width:28px;height:28px;border-radius:999px;background:#222222;color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center;font-size:14px;line-height:1}
+.empty{padding:28px;text-align:center;color:#222222}
+</style>
+</head>
+<body>
+<main class="page">
+  <section class="controls">
+    <label>Excel: <input id="xlsx" type="file" accept=".xlsx,.xlsm,.xlsb,.xls"></label>
+    <label>Лист: <select id="sheet" disabled></select></label>
+    <label>Артикул Кари: <input id="sku" placeholder="например, 29909480"></label>
+    <button id="show">Показать</button>
+    <button id="save">PNG</button>
+    <button id="saveAll">ZIP (все)</button>
+  </section>
+
+  <section class="logbar">
+    <div class="logbar__head"><strong>Лог</strong><button id="logClear">Очистить</button></div>
+    <pre id="log" class="log"></pre>
+  </section>
+
+  <section id="board" class="board" aria-label="Size chart"><div class="empty">Загрузите Excel.</div></section>
+</main>
+
+<script>
+/* ---------- лог и библиотеки ---------- */
+const log=(m)=>{const t=new Date().toLocaleTimeString();const el=document.getElementById('log');el.textContent+=`[${t}] ${m}\n`;el.scrollTop=el.scrollHeight}
+document.getElementById('logClear').onclick=()=>{document.getElementById('log').textContent=''}
+const libs=[{g:'XLSX',urls:['https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js','https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js']},
+            {g:'html2canvas',urls:['https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js','https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js']},
+            {g:'JSZip',urls:['https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js','https://unpkg.com/jszip@3.10.1/dist/jszip.min.js']},
+            {g:'saveAs',urls:['https://cdn.jsdelivr.net/npm/file-saver@2.0.5/dist/FileSaver.min.js','https://unpkg.com/file-saver@2.0.5/dist/FileSaver.min.js']}];
+const loadScript=(u)=>new Promise(r=>{const s=document.createElement('script');s.src=u;s.onload=()=>r(1);s.onerror=()=>r(0);document.head.appendChild(s)});
+async function ensureLibs(){for(const L of libs){if(window[L.g]){log(`lib ${L.g}: ok`);continue;}let ok=0;for(const u of L.urls){log(`lib ${L.g}: ${u}`);ok=await loadScript(u);if(ok&&window[L.g])break;}if(!window[L.g])throw new Error('no '+L.g);}}
+
+/* ---------- утилиты ---------- */
+let WB=null, PARTS=[], HDR1=[], HDR2=[], COL_SKU=-1, COL_ASSET=-1;
+const norm=s=>String(s??'').trim();
+const ffill=row=>{let last='';return row.map(v=>{v=norm(v);if(v)last=v;return last;});};
+const uniq=a=>{const s=new Set(),o=[];for(const x of a){if(!x||s.has(x))continue;s.add(x);o.push(x);}return o;};
+const chunk=(a,n)=>{const out=[];for(let i=0;i<a.length;i+=n)out.push(a.slice(i,i+n));return out;};
+function fmt(v){const s=String(v??'').replace(',', '.').trim();const n=Number(s);if(!isFinite(n))return String(v??'').trim();return new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1}).format(Math.round(n*10)/10);}
+
+/* показать в шапке только цифры и дефис: "7-8Y" -> "7-8" */
+function viewSize(s){const m=String(s).match(/[\d.,-]+/g);return m?m.join(''):String(s).replace(/\s*[yY]$/,'').trim();}
+
+/* ---------- распознавание измерений ---------- */
+const RX={
+  back:[/длина\s*(изделия|по\s*спинке|спинки)/i],
+  sleeve:[/длина\s*рукав[а-я]*/i],
+  chest:[/(ширина|полуобхват)\s*по?\s*груд[иьа]/i],
+  inseam:[/длина\s*(штанин.*вертик|по\s*вертикальному\s*шву|по\s*шаговому)/i],
+  waist:[/(ширина|полуобхват)\s*по?\s*талии/i],
+  hip:[/(ширина|полуобхват)\s*по?\s*б[её]д/iu],
+  skirtlen:[/длина\s*юбк/i],
+  length:[/длина\s*изделия/i,/^длина$/i]
+};
+const LABEL_RU={
+  back:'Длина по спинке',
+  sleeve:'Длина рукава',
+  chest:'Ширина по груди',
+  inseam:'Длина штанины по вертикальному шву',
+  waist:'Ширина по талии',
+  hip:'Ширина по бёдрам',
+  skirtlen:'Длина юбки',
+  length:'Длина изделия'
+};
+
+/* Порядок строк зависит от ассета. Для футболок/свитшотов/топов B=грудь, C=рукав */
+function orderForAsset(assetPath){
+  const f=(assetPath||'').toLowerCase();
+  if(/tshirt|tee|футбол|sweatshirt|свитш|top/.test(f))
+    return ['back','chest','sleeve','length','waist','hip','inseam','skirtlen'];
+  if(/dress|плать/.test(f))
+    return ['back','waist','sleeve','chest','length','hip','inseam','skirtlen'];
+  if(/pants|брюки|штаны/.test(f))
+    return ['inseam','waist','hip','length','chest','sleeve','skirtlen'];
+  if(/skirt|юбк/.test(f))
+    return ['skirtlen','waist','hip','length','chest','sleeve','inseam'];
+  return ['back','chest','sleeve','length','inseam','waist','hip','skirtlen'];
+}
+
+function findKey(h){
+  const t=norm(h);
+  if(RX.inseam.some(r=>r.test(t)))return'inseam';
+  if(RX.waist.some(r=>r.test(t))) return'waist';
+  if(RX.hip.some(r=>r.test(t)))   return'hip';
+  if(RX.skirtlen.some(r=>r.test(t)))return'skirtlen';
+  if(RX.back.some(r=>r.test(t)))  return'back';
+  if(RX.sleeve.some(r=>r.test(t)))return'sleeve';
+  if(RX.chest.some(r=>r.test(t))) return'chest';
+  if(RX.length.some(r=>r.test(t)))return'length';
+  return'';
+}
+
+/* ---------- распознавание колонок ---------- */
+const SKU_RX=[/артикул\s*кари/i,/kari/i];
+const ASSET_RX=[/^asset$/i,/ассет/i,/иконк/i];
+const IMAGE_RX=[/^image(_url)?$/i,/cover/i];
+
+function detectColIdx(row){
+  let i=row.findIndex(h=>SKU_RX.some(rx=>rx.test(String(h))));
+  if(i<0) i=row.findIndex(h=>String(h).toLowerCase().includes('артикул'));
+  return i;
+}
+function parseAssetCell(cell){ // берём только ПЕРВЫЙ ассет
+  const list=String(cell||'').split(/[\+\/,;]+/).map(s=>s.trim()).filter(Boolean);
+  if(!list.length) return '';
+  let name=list[0];
+  if(!name.toLowerCase().endsWith('.svg')) name+='.svg';
+  if(!name.includes('/')) name='assets/'+name;
+  return name;
+}
+
+/* ---------- рендер ---------- */
+function coverTag(assetPath, sku){
+  if(!assetPath) return `<div class="figure figure--noicon">—</div>`;
+  return `<figure class="figure"><img id="cover" alt="cover" src="${assetPath}" onerror="window.__iconErr && window.__iconErr('${sku}','${assetPath}')"></figure>`;
+}
+window.__iconErr=(sku,path)=>{ log(`⚠️ ${sku}: не удалось загрузить иконку «${path}».`); const img=document.getElementById('cover'); if(img){ img.remove(); const fig=document.querySelector('.figure'); if(fig){ fig.classList.add('figure--noicon'); fig.textContent='—'; } } };
+function empty(msg){ document.getElementById('board').innerHTML=`<div class="empty">${msg}</div>`; }
+
+function render(part){
+  if(!part) return empty('Нет данных.');
+  const sizesAll=uniq(part.sizes.filter(sz=> part.rows.some(r => (r[sz]??'')!=='' )));
+  if(!sizesAll.length) return empty('Пусто: нет значений по размерам.');
+
+  const groupSize=parseInt(getComputedStyle(document.documentElement).getPropertyValue('--max-cols'))||6;
+  const groups=chunk(sizesAll,groupSize);
+
+  let thead='',tbody='';
+  groups.forEach((sizes,idx)=>{
+    const headCells=['<th class="lead">Размер товара</th>', ...sizes.map(s=>`<th>${viewSize(s)}</th>`)].join('');
+    if(idx===0) thead=`<thead><tr>${headCells}</tr></thead>`;
+    else tbody+=`<tr class="subhead"><th class="lead"></th>${sizes.map(s=>`<th>${viewSize(s)}</th>`).join('')}</tr>`;
+
+    part.rows.forEach((r,rIdx)=>{
+      const badge=String.fromCharCode('A'.charCodeAt(0)+rIdx); // A,B,C,D...
+      const first=(idx===0)
+        ? `<th><span class="param"><span class="badge">${badge}</span><span>${r.label}</span></span></th>`
+        : `<th></th>`;
+      const cells=sizes.map(sz=>`<td>${r[sz]??''}</td>`).join('');
+      tbody+=`<tr>${first}${cells}</tr>`;
+    });
+  });
+
+  document.getElementById('board').innerHTML=
+    coverTag(part.assetPath, part.sku) +
+    `<div class="card"><table class="table">${thead}<tbody>${tbody}</tbody></table></div>`;
+}
+
+/* ---------- экспорт ---------- */
+async function waitForCover(){
+  const img=document.getElementById('cover'); if(!img) return;
+  if(img.complete && img.naturalWidth) return;
+  await new Promise(res=>{
+    const done=()=>res();
+    img.addEventListener('load',done,{once:true});
+    img.addEventListener('error',done,{once:true});
+    setTimeout(done,1200);
+  });
+}
+async function canvasToAB(canvas){
+  const blob=await new Promise(res=>{try{canvas.toBlob(b=>res(b||null),'image/png');}catch{res(null)}});
+  if(blob&&blob.size>0) return await blob.arrayBuffer();
+  const base64=canvas.toDataURL('image/png').split(',')[1];
+  const bin=atob(base64); const u8=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i); return u8.buffer;
+}
+async function exportPNG(node,filename){
+  await document.fonts?.ready; await waitForCover();
+  const c=await html2canvas(node,{useCORS:false,backgroundColor:null,scale:2,width:node.clientWidth,height:node.clientHeight,scrollX:0,scrollY:0});
+  const ab=await canvasToAB(c); saveAs(new Blob([ab],{type:'image/png'}),filename);
+}
+async function exportAllZIP(){
+  if(!PARTS.length){alert('Сначала загрузите Excel.');return;}
+  const zip=new JSZip(); let added=0;
+  for(const p of PARTS){
+    render(p);
+    await document.fonts?.ready; await waitForCover();
+    const n=document.getElementById('board');
+    const c=await html2canvas(n,{useCORS:false,backgroundColor:null,scale:2,width:n.clientWidth,height:n.clientHeight,scrollX:0,scrollY:0});
+    const ab=await canvasToAB(c); zip.file(`${p.sku}.png`,ab); added++; log(`✔ ${p.sku}.png`);
+  }
+  const out=await zip.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}});
+  saveAs(out,'sizecharts.zip'); log(`ZIP готов: ${added} файлов`);
+}
+
+/* ---------- чтение Excel и парсинг листа ---------- */
+async function readWorkbook(file){
+  try{ const ab=await file.arrayBuffer(); return XLSX.read(new Uint8Array(ab),{type:'array'}); }
+  catch{ const bs=await new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=rej;fr.readAsBinaryString(file)}); return XLSX.read(bs,{type:'binary'}); }
+}
+
+function parseSheet(name){
+  const ws=WB.Sheets[name];
+  const M=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:''});
+  if(M.length<3){ empty('Нужно минимум 2 строки заголовков и данные.'); return; }
+
+  HDR1=ffill(M[0]); HDR2=M[1].map(norm);
+
+  COL_SKU = ( ()=>{let i=M[0].findIndex(h=>SKU_RX.some(rx=>rx.test(norm(h)))); if(i<0)i=M[1].findIndex(h=>SKU_RX.some(rx=>rx.test(norm(h)))); if(i<0)i=M[0].findIndex(h=>String(h).toLowerCase().includes('артикул')); return i; } )();
+  COL_ASSET = ( ()=>{let i=M[0].findIndex(h=>ASSET_RX.some(rx=>rx.test(norm(h)))); if(i<0)i=M[1].findIndex(h=>ASSET_RX.some(rx=>rx.test(norm(h)))); return i; } )();
+  const COL_IMAGE = M[0].findIndex(h=>IMAGE_RX.some(rx=>rx.test(norm(h))));
+
+  PARTS=[];
+  for(let r=2;r<M.length;r++){
+    const row=M[r]; if(!row)continue;
+    const sku=norm(row[COL_SKU]); if(!sku)continue;
+
+    const assetPath = parseAssetCell(COL_ASSET>=0?row[COL_ASSET]:'') || norm(row[COL_IMAGE]) || '';
+
+    // собираем любые заполненные измерения
+    const values=[]; // {key,size,value}
+    for(let j=0;j<row.length;j++){
+      if(j===COL_SKU||j===COL_ASSET||j===COL_IMAGE) continue;
+      const h1=HDR1[j]; const size=norm(HDR2[j]); const cell=row[j];
+      if(!h1||!size) continue;
+      const key=findKey(h1); if(!key) continue;
+      const v=norm(cell); if(v==='') continue;
+      values.push({key,size,value:fmt(v)});
+    }
+    if(!values.length){ log(`• ${sku}: нет измерений — пропуск`); continue; }
+
+    // размеры, где есть хоть одно значение
+    const allSizes=uniq(HDR2.filter(sz => sz && values.some(v=>v.size===sz)));
+
+    // сводим по ключам
+    const byKey=new Map();
+    for(const v of values){
+      if(!byKey.has(v.key)) byKey.set(v.key,{key:v.key,label:LABEL_RU[v.key]||v.key});
+      byKey.get(v.key)[v.size]=v.value;
+    }
+
+    // порядок ключей — по типу ассета
+    const ord = orderForAsset(assetPath);
+    const present=[...byKey.keys()];
+    let keys=[...ord.filter(k=>byKey.has(k)),
+              ...present.filter(k=>!ord.includes(k))];
+
+    // строки (любое количество, только непустые)
+    const rows=[];
+    keys.forEach(k=>{
+      const obj=byKey.get(k); if(!obj) return;
+      if(!allSizes.some(sz => (obj[sz]??'')!=='')) return;
+      const rowLine={label:obj.label};
+      allSizes.forEach(sz=>{ if((obj[sz]??'')!=='') rowLine[sz]=obj[sz]; });
+      rows.push(rowLine);
+    });
+    if(!rows.length){ log(`• ${sku}: после фильтрации пусто — пропуск`); continue; }
+
+    PARTS.push({sku,assetPath,sizes:allSizes,rows});
+  }
+
+  document.getElementById('sku').value = PARTS[0]?.sku || '';
+  render(PARTS[0]||null);
+  log(`Готово: слайдов ${PARTS.length}`);
+}
+
+/* ---------- UI ---------- */
+document.getElementById('xlsx').addEventListener('change', async (e)=>{
+  const f=e.target.files?.[0]; if(!f) return;
+  log(`Выбран файл: ${f.name}`);
+  try{
+    await ensureLibs(); log('Библиотеки загружены.');
+    WB = await readWorkbook(f); log(`Книга прочитана. Листов: ${WB.SheetNames.length}`);
+    const sel=document.getElementById('sheet'); sel.innerHTML="";
+    WB.SheetNames.forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;sel.appendChild(o);});
+    sel.disabled=false;
+    let pick=WB.SheetNames.findIndex(n=>/7-?12/.test(n.toLowerCase())||/готов/.test(n.toLowerCase()));
+    if(pick<0) pick=0;
+    sel.selectedIndex=pick;
+    parseSheet(WB.SheetNames[pick]);
+  }catch(err){ log('Ошибка: '+(err?.message||err)); }
+});
+document.getElementById('sheet').addEventListener('change', ()=>{ if(WB){ parseSheet(document.getElementById('sheet').value); } });
+document.getElementById('show').onclick=()=>{ const s=(document.getElementById('sku').value||'').trim(); const p=PARTS.find(x=>x.sku===s); if(!p){ log(`Артикул не найден: ${s}`); render(null); } else { render(p); log('Показан: '+s); } };
+document.getElementById('save').onclick=async()=>{ const s=(document.getElementById('sku').value||'').trim()||'chart'; const p=PARTS.find(x=>x.sku===s); if(!p){ log('Нет данных для PNG.'); return; } await exportPNG(document.getElementById('board'),`${s}.png`); };
+document.getElementById('saveAll').onclick=exportAllZIP;
+</script>
+</body>
+</html>
